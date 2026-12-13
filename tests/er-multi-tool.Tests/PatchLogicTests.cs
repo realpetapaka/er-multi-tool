@@ -256,6 +256,20 @@ namespace EldenRingFPSUnlockAndMore.Tests
         }
 
         [TestMethod]
+        public void ShouldAdopt()
+        {
+            // patched by the earlier run: wins over a new scan match
+            Assert.IsTrue(PatchChecks.ShouldAdopt(scanFound: true, unchanged: false, holdsPatch: true));
+            Assert.IsTrue(PatchChecks.ShouldAdopt(scanFound: false, unchanged: false, holdsPatch: true));
+            // unpatched: only used if the scan found nothing
+            Assert.IsTrue(PatchChecks.ShouldAdopt(scanFound: false, unchanged: true, holdsPatch: false));
+            Assert.IsFalse(PatchChecks.ShouldAdopt(scanFound: true, unchanged: true, holdsPatch: false));
+            // something else wrote there: never touch it
+            Assert.IsFalse(PatchChecks.ShouldAdopt(scanFound: false, unchanged: false, holdsPatch: false));
+            Assert.IsFalse(PatchChecks.ShouldAdopt(scanFound: true, unchanged: false, holdsPatch: false));
+        }
+
+        [TestMethod]
         public void PatchedFrameTick()
         {
             Assert.IsTrue(PatchChecks.IsPatchedFrameTick(1f / 30f));

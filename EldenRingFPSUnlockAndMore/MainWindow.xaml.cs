@@ -1378,8 +1378,7 @@ namespace EldenRingFPSUnlockAndMore
             // match, the address the earlier run patched wins; an unpatched one is only used if the scan found nothing
             if (TryGet("framelock", 4, out long fOffset, out byte[] fOriginal, out byte[] fCurrent)
                 && PatchChecks.IsDefaultFrameTick(BitConverter.ToSingle(fOriginal, 0))
-                && ((!fCurrent.SequenceEqual(fOriginal) && PatchChecks.IsPatchedFrameTick(BitConverter.ToSingle(fCurrent, 0)))
-                    || (_offset_framelock == 0x0 && fCurrent.SequenceEqual(fOriginal))))
+                && PatchChecks.ShouldAdopt(_offset_framelock != 0x0, fCurrent.SequenceEqual(fOriginal), PatchChecks.IsPatchedFrameTick(BitConverter.ToSingle(fCurrent, 0))))
             {
                 _offset_framelock = fOffset;
                 _patch_framelock_disable = fOriginal;
@@ -1401,8 +1400,7 @@ namespace EldenRingFPSUnlockAndMore
             if (_patch_resolution_enable != null
                 && TryGet("resolution", 8, out long rOffset, out byte[] rOriginal, out byte[] rCurrent)
                 && TryGet("resolution_scaling", 1, out long sOffset, out _, out byte[] sCurrent)
-                && ((!rCurrent.SequenceEqual(rOriginal) && rCurrent.SequenceEqual(_patch_resolution_enable))
-                    || (_offset_resolution == 0x0 && rCurrent.SequenceEqual(rOriginal)))
+                && PatchChecks.ShouldAdopt(_offset_resolution != 0x0, rCurrent.SequenceEqual(rOriginal), rCurrent.SequenceEqual(_patch_resolution_enable))
                 && (sCurrent[0] == GameData.PATCH_RESOLUTION_SCALING_FIX_DISABLE[0] || sCurrent[0] == GameData.PATCH_RESOLUTION_SCALING_FIX_ENABLE[0]))
             {
                 _offset_resolution = rOffset;

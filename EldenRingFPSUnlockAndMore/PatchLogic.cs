@@ -240,6 +240,19 @@ namespace EldenRingFPSUnlockAndMore
         }
 
         /// <summary>
+        /// Whether to take over an address an earlier run of the tool saved. A patched address no longer matches the
+        /// pattern, so a new scan match may be a different spot: the patched address wins. An unpatched one is only
+        /// used if the scan found nothing. Anything else at the address is left alone.
+        /// </summary>
+        /// <param name="scanFound">This run's pattern scan found an address.</param>
+        /// <param name="unchanged">The saved address still holds the game's original bytes.</param>
+        /// <param name="holdsPatch">The saved address holds a value this tool writes.</param>
+        internal static bool ShouldAdopt(bool scanFound, bool unchanged, bool holdsPatch)
+        {
+            return unchanged ? !scanFound : holdsPatch;
+        }
+
+        /// <summary>
         /// True if the float looks like the game's speed scale: 1.0 by default, or a speed this tool could have
         /// written (0.0001 to 9.99). Anything else means the pointer chain led somewhere else.
         /// </summary>
