@@ -173,6 +173,49 @@ namespace EldenRingFPSUnlockAndMore
                 throw new ArgumentOutOfRangeException(nameof(target), "Target is out of rel32 range!");
             return (int)rel;
         }
+
+        /// <summary>
+        /// The size to allocate for a cave holding <paramref name="insertLength"/> bytes, reached by an instruction of
+        /// <paramref name="accessInstructionLength"/> bytes: rounded up to 8 bytes, at least 32.
+        /// </summary>
+        internal static int CaveSize(int insertLength, int accessInstructionLength)
+        {
+            int size = insertLength + accessInstructionLength;
+            size = (size + 7) / 8 * 8;
+            return Math.Max(size, 32);
+        }
+
+        /// <summary>
+        /// Rounds <paramref name="value"/> up to a multiple of <paramref name="alignment"/> (a positive power of two
+        /// or any positive number).
+        /// </summary>
+        internal static long AlignUp(long value, long alignment)
+        {
+            if (alignment <= 0)
+                throw new ArgumentOutOfRangeException(nameof(alignment));
+            long remainder = value % alignment;
+            if (remainder < 0)
+                remainder += alignment;
+            return remainder == 0 ? value : value + (alignment - remainder);
+        }
+
+        /// <summary>
+        /// The first address in a free region where a cave of <paramref name="size"/> bytes can be allocated: aligned to the
+        /// allocation granularity, not below <paramref name="lowest"/>, and ending inside the region. -1 if it doesn't fit.
+        /// </summary>
+        /// <param name="regionBase">Start of the free region.</param>
+        /// <param name="regionSize">Size of the free region.</param>
+        /// <param name="lowest">The lowest address the cave may start at (jump range).</param>
+        /// <param name="highest">The highest address the cave may start at (jump range).</param>
+        /// <param name="size">The cave size.</param>
+        /// <param name="granularity">The allocation granularity (64 KB on Windows).</param>
+        internal static long CaveAddressInRegion(long regionBase, long regionSize, long lowest, long highest, int size, long granularity)
+        {
+            long candidate = AlignUp(Math.Max(regionBase, lowest), granularity);
+            if (candidate > highest || candidate + size > regionBase + regionSize)
+                return -1;
+            return candidate;
+        }
     }
 
     /// <summary>

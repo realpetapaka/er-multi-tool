@@ -17,10 +17,10 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up MSBuild
-        uses: microsoft/setup-msbuild@v3
+        uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3
 
       - name: Build (Release x64)
         run: msbuild EldenRingFPSUnlockAndMore.sln /t:Build /p:Configuration=Release /p:Platform=x64 /m /v:minimal
@@ -29,7 +29,7 @@ jobs:
         run: dotnet test tests/er-multi-tool.Tests/er-multi-tool.Tests.csproj --configuration Release
 
       - name: Upload executable
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: er-multi-tool
           path: EldenRingFPSUnlockAndMore/bin/x64/Release/er-multi-tool.exe
@@ -44,7 +44,7 @@ jobs:
     steps:
       # attach the exact exe the build job built and tested
       - name: Download executable
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: er-multi-tool
           path: dist

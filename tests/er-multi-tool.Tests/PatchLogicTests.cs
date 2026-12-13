@@ -208,6 +208,38 @@ namespace EldenRingFPSUnlockAndMore.Tests
             long cave = 0x10000, data = 0x20000;
             Assert.AreEqual((int)(data - (cave + 8)), CaveMath.RipRelative(cave + 4, data));
         }
+
+        [TestMethod]
+        public void CaveSizeRoundsUpNeverDown()
+        {
+            Assert.AreEqual(32, CaveMath.CaveSize(20, 6)); // the FOV cave, minimum size
+            Assert.AreEqual(40, CaveMath.CaveSize(27, 6)); // 33 bytes need 40, rounding to the nearest 8 would give 32
+            Assert.AreEqual(40, CaveMath.CaveSize(34, 6));
+            Assert.AreEqual(48, CaveMath.CaveSize(35, 6));
+        }
+
+        [TestMethod]
+        public void AlignUp()
+        {
+            Assert.AreEqual(0x10000L, CaveMath.AlignUp(0x10000, 0x10000));
+            Assert.AreEqual(0x20000L, CaveMath.AlignUp(0x10001, 0x10000));
+            Assert.AreEqual(0x7FF6F0000000L, CaveMath.AlignUp(0x7FF6EFFF1000, 0x10000));
+            Assert.ThrowsException<ArgumentOutOfRangeException>(() => CaveMath.AlignUp(1, 0));
+        }
+
+        [TestMethod]
+        public void CaveAddressInRegionAlignsAndStaysInRange()
+        {
+            const long g = 0x10000;
+            // free region starting off-granularity: the cave goes to the next 64 KB boundary inside it
+            Assert.AreEqual(0x7FF600010000L, CaveMath.CaveAddressInRegion(0x7FF600001000, 0x100000, 0, long.MaxValue, 32, g));
+            // free region starting below the jump range: never allocate below the lowest reachable address
+            Assert.AreEqual(0x7FF680000000L, CaveMath.CaveAddressInRegion(0x7FF600000000, 0x100000000, 0x7FF67FFF8000, long.MaxValue, 32, g));
+            // region too small once aligned
+            Assert.AreEqual(-1L, CaveMath.CaveAddressInRegion(0x7FF600001000, 0xF000, 0, long.MaxValue, 32, g));
+            // aligned start beyond the highest reachable address
+            Assert.AreEqual(-1L, CaveMath.CaveAddressInRegion(0x7FF600001000, 0x100000, 0, 0x7FF600008000, 32, g));
+        }
     }
 
     [TestClass]

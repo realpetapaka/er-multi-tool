@@ -66,6 +66,11 @@ namespace EldenRingFPSUnlockAndMore
         private List<long> _timescaleMatches = new List<long>();
         private readonly DispatcherTimer _dispatcherTimerTimescale = new DispatcherTimer();
 
+        /// <summary>
+        /// Notices when the attached game exits: the game check timer is stopped while attached.
+        /// </summary>
+        private readonly DispatcherTimer _dispatcherTimerGameExit = new DispatcherTimer();
+
         internal bool _codeCave_fovmultiplier = false;
         internal const string _DATACAVE_FOV_MULTIPLIER = "dfovMultiplier";
         internal const string _CODECAVE_FOV_MULTIPLIER = "cfovMultiplier";
@@ -368,6 +373,14 @@ namespace EldenRingFPSUnlockAndMore
             _dispatcherTimerTimescale.Tick += (s, a) => RetryTimescale();
             _dispatcherTimerTimescale.Interval = TimeSpan.FromSeconds(3);
 
+            // CanPatchGame resets (and restarts the game check) once the game has exited
+            _dispatcherTimerGameExit.Tick += (s, a) =>
+            {
+                if (!CanPatchGame())
+                    _dispatcherTimerGameExit.Stop();
+            };
+            _dispatcherTimerGameExit.Interval = TimeSpan.FromSeconds(2);
+
             ResetGame();
             bStart.IsEnabled = true;
             bStartSeamless.IsEnabled = true;
@@ -388,6 +401,7 @@ namespace EldenRingFPSUnlockAndMore
             // cleanup
             _dispatcherTimerGameCheck.Stop();
             _dispatcherTimerTimescale.Stop();
+            _dispatcherTimerGameExit.Stop();
             if (_gameAccessHwnd != IntPtr.Zero)
                 WinAPI.CloseHandle(_gameAccessHwnd);
             // patches stay in the game on purpose, the saved patch state lets a restarted tool take them over
@@ -942,12 +956,9 @@ namespace EldenRingFPSUnlockAndMore
                 Debug.WriteLine($"fFrameTick found at: 0x{_offset_framelock:X}");
                 if (_offset_framelock != 0x0)
                 {
-                    _patch_framelock_disable = new byte[4];
-                    if (!WinAPI.ReadProcessMemory(_gameAccessHwndStatic, _offset_framelock, _patch_framelock_disable, 4, out _))
-                    {
+                    _patch_framelock_disable = ReadBytes(_offset_framelock, 4);
+                    if (_patch_framelock_disable == null)
                         _offset_framelock = 0x0;
-                        _patch_framelock_disable = null;
-                    }
                 }
 
                 _offset_hertzlock = patternScan.FindUniquePattern(GameData.PATTERN_HERTZLOCK, "60 Hz lock") + GameData.PATTERN_HERTZLOCK_OFFSET;
@@ -956,8 +967,8 @@ namespace EldenRingFPSUnlockAndMore
                     _offset_hertzlock = 0x0;
                 else
                 {
-                    _patch_hertzlock_disable = new byte[GameData.PATCH_HERTZLOCK_INSTRUCTION_LENGTH];
-                    if (!WinAPI.ReadProcessMemory(_gameAccessHwndStatic, _offset_hertzlock, _patch_hertzlock_disable, GameData.PATCH_HERTZLOCK_INSTRUCTION_LENGTH, out _))
+                    _patch_hertzlock_disable = ReadBytes(_offset_hertzlock, GameData.PATCH_HERTZLOCK_INSTRUCTION_LENGTH);
+                    if (_patch_hertzlock_disable == null)
                         _offset_hertzlock = 0x0;
                 }
 
@@ -968,7 +979,7 @@ namespace EldenRingFPSUnlockAndMore
                     _patch_resolution_enable = new byte[8];
                     Buffer.BlockCopy(BitConverter.GetBytes((Int32)nativeRes.Width), 0, _patch_resolution_enable, 0, 4);
                     Buffer.BlockCopy(BitConverter.GetBytes((Int32)nativeRes.Height), 0, _patch_resolution_enable, 4, 4);
-                    _offset_resolution = patternScan.FindPattern(nativeRes.Width < 1080 ? GameData.PATTERN_RESOLUTION_DEFAULT_720 : GameData.PATTERN_RESOLUTION_DEFAULT);
+                    _offset_resolution = patternScan.FindPattern(nativeRes.Height < 1080 ? GameData.PATTERN_RESOLUTION_DEFAULT_720 : GameData.PATTERN_RESOLUTION_DEFAULT);
                     Debug.WriteLine($"pResolution found at: 0x{_offset_resolution:X}");
                     if (!IsValidAddress(_offset_resolution))
                         _offset_resolution = 0x0;
@@ -980,8 +991,8 @@ namespace EldenRingFPSUnlockAndMore
                             _offset_resolution = 0x0;
                         else
                         {
-                            _patch_resolution_disable = new byte[8];
-                            if (!WinAPI.ReadProcessMemory(_gameAccessHwndStatic, _offset_resolution, _patch_resolution_disable, 8, out _))
+                            _patch_resolution_disable = ReadBytes(_offset_resolution, 8);
+                            if (_patch_resolution_disable == null)
                                 _offset_resolution = 0x0;
                         }
                     }
@@ -1002,6 +1013,12 @@ namespace EldenRingFPSUnlockAndMore
                             if (_memoryCaveGenerator.ActivateDataCaveByName(_DATACAVE_FOV_MULTIPLIER))
                                 _codeCave_fovmultiplier = true;
                         }
+                        // neither cave was ever jumped to or read from, don't leave them behind in the game
+                        if (!_codeCave_fovmultiplier)
+                        {
+                            _memoryCaveGenerator.RemoveDataCaveByName(_DATACAVE_FOV_MULTIPLIER);
+                            _memoryCaveGenerator.RemoveCodeCaveByName(_CODECAVE_FOV_MULTIPLIER);
+                        }
                     }
                 }
 
@@ -1014,11 +1031,13 @@ namespace EldenRingFPSUnlockAndMore
                     _offset_deathpenalty = 0x0;
                 else 
                 {
-                    _patch_deathpenalty_disable = new byte[GameData.PATCH_DEATHPENALTY_INSTRUCTION_LENGTH];
+                    _patch_deathpenalty_disable = ReadBytes(_offset_deathpenalty, GameData.PATCH_DEATHPENALTY_INSTRUCTION_LENGTH);
                     // the patch NOPs a 5 byte CALL, anything else at this address must not be touched
-                    if (!WinAPI.ReadProcessMemory(_gameAccessHwndStatic, _offset_deathpenalty, _patch_deathpenalty_disable, GameData.PATCH_DEATHPENALTY_INSTRUCTION_LENGTH, out _)
-                        || _patch_deathpenalty_disable[0] != 0xE8)
+                    if (_patch_deathpenalty_disable == null || _patch_deathpenalty_disable[0] != 0xE8)
+                    {
                         _offset_deathpenalty = 0x0;
+                        _patch_deathpenalty_disable = null;
+                    }
                 }
 
                 _offset_camrotation = patternScan.FindUniquePattern(GameData.PATTERN_CAMERA_ROTATION, "camera rotation") + GameData.PATTERN_CAMERA_ROTATION_OFFSET;
@@ -1027,8 +1046,8 @@ namespace EldenRingFPSUnlockAndMore
                     _offset_camrotation = 0x0;
                 else
                 {
-                    _patch_camrotation_disable = new byte[GameData.PATCH_CAMERA_ROTATION_INSTRUCTION_LENGTH];
-                    if (!WinAPI.ReadProcessMemory(_gameAccessHwndStatic, _offset_camrotation, _patch_camrotation_disable, GameData.PATCH_CAMERA_ROTATION_INSTRUCTION_LENGTH, out _))
+                    _patch_camrotation_disable = ReadBytes(_offset_camrotation, GameData.PATCH_CAMERA_ROTATION_INSTRUCTION_LENGTH);
+                    if (_patch_camrotation_disable == null)
                         _offset_camrotation = 0x0;
                 }
 
@@ -1123,6 +1142,7 @@ namespace EldenRingFPSUnlockAndMore
 
             bPatch.IsEnabled = true;
             _running = true;
+            _dispatcherTimerGameExit.Start();
             // gameplay changes (game speed, Runes loss) are only applied when the user clicks Patch game
             bool patched = PatchGame(false);
             if (!_running)
@@ -1340,19 +1360,12 @@ namespace EldenRingFPSUnlockAndMore
             if (state == null || startTicks < 0 || !state.Matches(_gameProc.Id, startTicks, moduleBase) || state.ModuleSize != moduleSize)
                 return;
 
-            byte[] Current(long address, int length)
-            {
-                byte[] buffer = new byte[length];
-                if (!WinAPI.ReadProcessMemory(_gameAccessHwndStatic, address, buffer, (ulong)length, out IntPtr read) || read.ToInt64() != length)
-                    return null;
-                return buffer;
-            }
             bool TryGet(string name, int length, out long offset, out byte[] original, out byte[] current)
             {
                 offset = 0; original = null; current = null;
                 if (!state.Patches.TryGetValue(name, out KeyValuePair<long, byte[]> entry) || entry.Value == null || entry.Value.Length != length || !state.IsInModule(entry.Key, length))
                     return false;
-                current = Current(entry.Key, length);
+                current = ReadBytes(entry.Key, length);
                 if (current == null)
                     return false;
                 offset = entry.Key;
@@ -1361,9 +1374,12 @@ namespace EldenRingFPSUnlockAndMore
             }
             bool AllNops(byte[] bytes) => bytes.All(b => b == 0x90);
 
-            if (_offset_framelock == 0x0 && TryGet("framelock", 4, out long fOffset, out byte[] fOriginal, out byte[] fCurrent)
+            // like Runes loss below: a patched address doesn't match the pattern anymore, so the scan may have found another
+            // match, the address the earlier run patched wins; an unpatched one is only used if the scan found nothing
+            if (TryGet("framelock", 4, out long fOffset, out byte[] fOriginal, out byte[] fCurrent)
                 && PatchChecks.IsDefaultFrameTick(BitConverter.ToSingle(fOriginal, 0))
-                && (fCurrent.SequenceEqual(fOriginal) || PatchChecks.IsPatchedFrameTick(BitConverter.ToSingle(fCurrent, 0))))
+                && ((!fCurrent.SequenceEqual(fOriginal) && PatchChecks.IsPatchedFrameTick(BitConverter.ToSingle(fCurrent, 0)))
+                    || (_offset_framelock == 0x0 && fCurrent.SequenceEqual(fOriginal))))
             {
                 _offset_framelock = fOffset;
                 _patch_framelock_disable = fOriginal;
@@ -1382,10 +1398,11 @@ namespace EldenRingFPSUnlockAndMore
                 }
             }
 
-            if (_offset_resolution == 0x0 && _patch_resolution_enable != null
+            if (_patch_resolution_enable != null
                 && TryGet("resolution", 8, out long rOffset, out byte[] rOriginal, out byte[] rCurrent)
                 && TryGet("resolution_scaling", 1, out long sOffset, out _, out byte[] sCurrent)
-                && (rCurrent.SequenceEqual(rOriginal) || rCurrent.SequenceEqual(_patch_resolution_enable))
+                && ((!rCurrent.SequenceEqual(rOriginal) && rCurrent.SequenceEqual(_patch_resolution_enable))
+                    || (_offset_resolution == 0x0 && rCurrent.SequenceEqual(rOriginal)))
                 && (sCurrent[0] == GameData.PATCH_RESOLUTION_SCALING_FIX_DISABLE[0] || sCurrent[0] == GameData.PATCH_RESOLUTION_SCALING_FIX_ENABLE[0]))
             {
                 _offset_resolution = rOffset;
@@ -1424,7 +1441,7 @@ namespace EldenRingFPSUnlockAndMore
             if (_codeCave_fovmultiplier && _memoryCaveGenerator != null && state.Caves.TryGetValue("fov", out PatchState.CaveEntry oldFov)
                 && oldFov.InstructionAddress == _offset_fovmultiplier && oldFov.OriginalInstruction != null)
             {
-                byte[] instruction = Current(_offset_fovmultiplier, GameData.INJECT_FOV_MULTIPLIER_OVERWRITE_LENGTH);
+                byte[] instruction = ReadBytes(_offset_fovmultiplier, GameData.INJECT_FOV_MULTIPLIER_OVERWRITE_LENGTH);
                 if (instruction != null && instruction.SequenceEqual(oldFov.OriginalInstruction))
                 {
                     bool codeFreed = _memoryCaveGenerator.FreeUnusedCave(oldFov.CaveAddress);
@@ -1437,8 +1454,8 @@ namespace EldenRingFPSUnlockAndMore
                 && fov.OriginalInstruction != null && fov.OriginalInstruction.Length == GameData.INJECT_FOV_MULTIPLIER_OVERWRITE_LENGTH
                 && state.IsInModule(fov.InstructionAddress, GameData.INJECT_FOV_MULTIPLIER_OVERWRITE_LENGTH))
             {
-                byte[] instruction = Current(fov.InstructionAddress, GameData.INJECT_FOV_MULTIPLIER_OVERWRITE_LENGTH);
-                byte[] caveHead = Current(fov.CaveAddress, GameData.INJECT_FOV_MULTIPLIER_SHELLCODE.Length);
+                byte[] instruction = ReadBytes(fov.InstructionAddress, GameData.INJECT_FOV_MULTIPLIER_OVERWRITE_LENGTH);
+                byte[] caveHead = ReadBytes(fov.CaveAddress, GameData.INJECT_FOV_MULTIPLIER_SHELLCODE.Length);
                 if (instruction != null && caveHead != null)
                 {
                     int pointerOffset = GameData.INJECT_FOV_MULTIPLIER_SHELLCODE_OFFSET;
@@ -1514,6 +1531,7 @@ namespace EldenRingFPSUnlockAndMore
             _adopted.Clear();
             _missing.Clear();
             _dispatcherTimerTimescale.Stop();
+            _dispatcherTimerGameExit.Stop();
             _timescaleMatches = new List<long>();
             if (_memoryCaveGenerator != null)
                 _memoryCaveGenerator.ClearCaves();
@@ -1618,7 +1636,13 @@ namespace EldenRingFPSUnlockAndMore
             if (cbFov.IsChecked == true)
             {
                 bool isNumber = Int32.TryParse(tbFov.Text, out int fovIncrease);
-                if (fovIncrease < -95 || !isNumber)
+                if (!isNumber)
+                {
+                    // empty or not a number: no change, not the narrowest view
+                    tbFov.Text = "0";
+                    fovIncrease = 0;
+                }
+                else if (fovIncrease < -95)
                 {
                     tbFov.Text = "-95";
                     fovIncrease = -95;
@@ -1630,8 +1654,11 @@ namespace EldenRingFPSUnlockAndMore
                 }
 
                 float fovValue = 1.0f + (fovIncrease / 100f);
-                _memoryCaveGenerator.UpdateDataCaveValueByName(_DATACAVE_FOV_MULTIPLIER, BitConverter.GetBytes(fovValue));
+                if (!_memoryCaveGenerator.UpdateDataCaveValueByName(_DATACAVE_FOV_MULTIPLIER, BitConverter.GetBytes(fovValue)))
+                    return false;
+                // already active (e.g. taken over from an earlier run) counts as patched
                 _memoryCaveGenerator.ActivateCodeCaveByName(_CODECAVE_FOV_MULTIPLIER);
+                return _memoryCaveGenerator.IsCodeCaveActiveByName(_CODECAVE_FOV_MULTIPLIER);
             }
             else if (cbFov.IsChecked == false)
             {
@@ -1995,6 +2022,18 @@ namespace EldenRingFPSUnlockAndMore
                 gcHandle.Free();
             }
             return true;
+        }
+
+        /// <summary>
+        /// Reads bytes from the game's memory.
+        /// </summary>
+        /// <returns>The bytes, null unless all of them could be read.</returns>
+        private static byte[] ReadBytes(Int64 lpBaseAddress, int length)
+        {
+            byte[] buffer = new byte[length];
+            if (!WinAPI.ReadProcessMemory(_gameAccessHwndStatic, lpBaseAddress, buffer, (ulong)length, out IntPtr read) || read.ToInt64() != length)
+                return null;
+            return buffer;
         }
 
         /// <summary>
