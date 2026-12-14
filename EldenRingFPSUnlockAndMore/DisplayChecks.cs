@@ -205,7 +205,8 @@ namespace EldenRingFPSUnlockAndMore
                 if (status != NVAPI_OK)
                     gameProfile = IntPtr.Zero;
 
-                getGlobalProfile(session, out IntPtr globalProfile);
+                if (getGlobalProfile(session, out IntPtr globalProfile) != NVAPI_OK)
+                    globalProfile = IntPtr.Zero; // don't read settings through an invalid handle
 
                 uint? ReadSetting(uint settingId)
                 {

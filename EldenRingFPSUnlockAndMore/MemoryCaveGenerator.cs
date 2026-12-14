@@ -102,11 +102,7 @@ namespace EldenRingFPSUnlockAndMore
         internal bool CreateNewDataCave(string szCaveName, long lpPointerAddress, byte[] cbDataInsert, PointerStyle pointerStyle = PointerStyle.dwRelative)
         {
             if (_dataCaves.ContainsKey(szCaveName))
-            {
-                // like CreateNewCodeCave: restore the original pointer first, or it would be lost
-                DeactivateDataCaveByName(szCaveName);
-                _dataCaves.Remove(szCaveName);
-            }
+                RemoveDataCaveByName(szCaveName);
             long caveAddress = CreateDataCaveForPointer(_hProcess, _lpBaseAddress, lpPointerAddress, pointerStyle.PointerSize(), cbDataInsert);
             if (caveAddress < 0)
                 return false;
@@ -116,6 +112,7 @@ namespace EldenRingFPSUnlockAndMore
             if (!ReadProcessMemory(_hProcess, lpPointerAddress, cbOriginalPointer, (ulong)pointerStyle.PointerSize(), out IntPtr lpNumberOfBytesRead) || lpNumberOfBytesRead.ToInt32() != pointerStyle.PointerSize())
             {
                 MainWindow.LogToFile("Failed to read original pointer in MemoryCaveGenerator()!");
+                FreeAllocation(_hProcess, caveAddress); // nothing points to it yet
                 return false;
             }
             _dataCaves.Add(szCaveName, new DataCave(lpPointerAddress, caveAddress, pointerStyle));
@@ -140,7 +137,15 @@ namespace EldenRingFPSUnlockAndMore
             else
             {
                 long lpRip = _dataCaves[szCaveName].InstructionAddress + _dataCaves[szCaveName].PointerStyle.PointerSize();
-                cbPointer = _dataCaves[szCaveName].PointerStyle.PointerSize() == 4 ? BitConverter.GetBytes(CaveMath.RipRelative(_dataCaves[szCaveName].InstructionAddress, _dataCaves[szCaveName].CaveAddress)) : BitConverter.GetBytes(_dataCaves[szCaveName].CaveAddress - lpRip);
+                try
+                {
+                    cbPointer = _dataCaves[szCaveName].PointerStyle.PointerSize() == 4 ? BitConverter.GetBytes(CaveMath.RipRelative(_dataCaves[szCaveName].InstructionAddress, _dataCaves[szCaveName].CaveAddress)) : BitConverter.GetBytes(_dataCaves[szCaveName].CaveAddress - lpRip);
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    MainWindow.LogToFile("Data cave is out of reach of its pointer in MemoryCaveGenerator()!");
+                    return false;
+                }
             }
 
             // overwrite pointer with new data cave address; it sits in a read-only code cave, make it writable for the write
@@ -213,10 +218,7 @@ namespace EldenRingFPSUnlockAndMore
         internal bool CreateNewCodeCave(string szCaveName, long lpInstructionAddress, int dwOverwriteLength, byte[] cbCodeInject, bool bCopyOverwrittenInstructions = false)
         {
             if (_codeCaves.ContainsKey(szCaveName))
-            {
-                DeactivateCodeCaveByName(szCaveName);
-                _codeCaves.Remove(szCaveName);
-            }
+                RemoveCodeCaveByName(szCaveName);
             long caveAddress = CreateCodeCaveForInstruction(_hProcess, _lpBaseAddress, lpInstructionAddress, dwOverwriteLength, cbCodeInject, bCopyOverwrittenInstructions, out byte[] cbOriginalInstructionset);
             if (caveAddress < 0)
                 return false;
@@ -254,6 +256,46 @@ namespace EldenRingFPSUnlockAndMore
             if (!_codeCaves.ContainsKey(szCaveName))
                 return null;
             return _codeCaves[szCaveName].OriginalInstruction;
+        }
+
+        /// <summary>
+        /// True if the jump to the code cave is in place.
+        /// </summary>
+        internal bool IsCodeCaveActiveByName(string szCaveName)
+        {
+            return _codeCaves.ContainsKey(szCaveName) && _codeCaves[szCaveName].Active;
+        }
+
+        /// <summary>
+        /// Forgets a code cave and frees its memory. A cave that was active stays allocated: deactivating it puts the
+        /// game's instructions back, but a game thread may still be running inside the cave, freeing it would crash the game.
+        /// </summary>
+        internal void RemoveCodeCaveByName(string szCaveName)
+        {
+            if (!_codeCaves.TryGetValue(szCaveName, out CodeCave cave))
+                return;
+            bool wasActive = cave.Active;
+            if (wasActive)
+                DeactivateCodeCaveByName(szCaveName);
+            _codeCaves.Remove(szCaveName);
+            if (!wasActive)
+                FreeAllocation(_hProcess, cave.CaveAddress);
+        }
+
+        /// <summary>
+        /// Forgets a data cave and frees its memory. A data cave that was active stays allocated, the code using it may
+        /// still be reading it.
+        /// </summary>
+        internal void RemoveDataCaveByName(string szCaveName)
+        {
+            if (!_dataCaves.TryGetValue(szCaveName, out DataCave cave))
+                return;
+            bool wasActive = cave.Active;
+            if (wasActive)
+                DeactivateDataCaveByName(szCaveName); // restore the original pointer, or it would be lost
+            _dataCaves.Remove(szCaveName);
+            if (!wasActive)
+                FreeAllocation(_hProcess, cave.CaveAddress);
         }
 
         /// <summary>
@@ -319,9 +361,6 @@ namespace EldenRingFPSUnlockAndMore
         }
 
         /// <summary>
-        /// Clears all saved caves internally. Does not deactivate nor remove them from memory.
-        /// </summary>
-        /// <summary>
         /// Frees a cave left behind by an earlier run of this tool. Only call this for a cave that no instruction jumps to
         /// or reads from anymore: an active cave must stay, freeing it while the game runs it would crash the game.
         /// Refuses anything that isn't the start of a private allocation, so it can never free the game's own memory.
@@ -332,7 +371,7 @@ namespace EldenRingFPSUnlockAndMore
         {
             if (lpCaveAddress <= 0)
                 return false;
-            if (VirtualQueryEx(_hProcess, new IntPtr(lpCaveAddress), out MEMORY_BASIC_INFORMATION64 mbi, MEMORY_BASIC_INFORMATION64_LENGTH) != MEMORY_BASIC_INFORMATION64_LENGTH)
+            if (VirtualQueryEx(_hProcess, new IntPtr(lpCaveAddress), out MEMORY_BASIC_INFORMATION64 mbi, new UIntPtr(MEMORY_BASIC_INFORMATION64_LENGTH)).ToInt64() != MEMORY_BASIC_INFORMATION64_LENGTH)
                 return false;
             if (mbi.State != MEM_COMMIT || mbi.Type != MEM_PRIVATE || (long)mbi.AllocationBase != lpCaveAddress)
                 return false;
@@ -346,6 +385,9 @@ namespace EldenRingFPSUnlockAndMore
             return true;
         }
 
+        /// <summary>
+        /// Clears all saved caves internally. Does not deactivate nor remove them from memory.
+        /// </summary>
         internal void ClearCaves()
         {
             _dataCaves.Clear();
@@ -376,6 +418,7 @@ namespace EldenRingFPSUnlockAndMore
             if (!WriteProcessMemory(hProcess, lpAllocationAddress, cbDataInsert, (ulong)cbDataInsert.Length, out IntPtr lpNumberOfBytesWritten) || lpNumberOfBytesWritten.ToInt32() != cbDataInsert.Length)
             {
                 MainWindow.LogToFile("Failed to fill data cave in MemoryCaveGenerator()!");
+                FreeAllocation(hProcess, lpAllocationAddress);
                 return -1;
             }
 
@@ -419,7 +462,19 @@ namespace EldenRingFPSUnlockAndMore
 
             // jump from the end of the cave back to the instruction after the overwritten ones
             long lpJumpBackAddress = lpAllocationAddress + cbCodeInject.Length + (bCopyOverwrittenInstructions ? dwOverwriteLength : 0);
-            byte[] cbJumpFromCaveInstruction = CaveMath.JumpWithNops(lpJumpBackAddress, lpInstructionAddress + dwOverwriteLength, CaveMath.JMP_LENGTH);
+            byte[] cbJumpFromCaveInstruction;
+            try
+            {
+                // the jump into the cave must reach it too, check that now rather than when the cave is activated
+                CaveMath.RelativeJump(lpInstructionAddress, lpAllocationAddress);
+                cbJumpFromCaveInstruction = CaveMath.JumpWithNops(lpJumpBackAddress, lpInstructionAddress + dwOverwriteLength, CaveMath.JMP_LENGTH);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                MainWindow.LogToFile("Code cave is out of jump range in MemoryCaveGenerator()!");
+                FreeAllocation(hProcess, lpAllocationAddress);
+                return -1;
+            }
 
             // generate instructions for cave
             byte[] cbCaveInstructions = cbCodeInject;
@@ -431,11 +486,13 @@ namespace EldenRingFPSUnlockAndMore
             if (!WriteProcessMemory(hProcess, lpAllocationAddress, cbCaveInstructions, (ulong)cbCaveInstructions.Length, out IntPtr lpNumberOfBytesWritten) || lpNumberOfBytesWritten.ToInt32() != cbCaveInstructions.Length)
             {
                 MainWindow.LogToFile("Failed to fill code cave in MemoryCaveGenerator()!");
+                FreeAllocation(hProcess, lpAllocationAddress);
                 return -1;
             }
             if (!VirtualProtectEx(hProcess, new IntPtr(lpAllocationAddress), new UIntPtr((uint)cbCaveInstructions.Length), MEMORYPROTECTION_EXECUTEREAD, out _))
             {
                 MainWindow.LogToFile("Failed to make code cave executable in MemoryCaveGenerator()!");
+                FreeAllocation(hProcess, lpAllocationAddress);
                 return -1;
             }
             FlushInstructionCache(hProcess, lpAllocationAddress, new UIntPtr((uint)cbCaveInstructions.Length));
@@ -463,7 +520,16 @@ namespace EldenRingFPSUnlockAndMore
             }
 
             // jump to the cave, fill the rest with NOPs
-            byte[] cbJumpToCaveInstruction = CaveMath.JumpWithNops(lpInstructionAddress, lpCaveAddress, dwOverwriteLength);
+            byte[] cbJumpToCaveInstruction;
+            try
+            {
+                cbJumpToCaveInstruction = CaveMath.JumpWithNops(lpInstructionAddress, lpCaveAddress, dwOverwriteLength);
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+                MainWindow.LogToFile("Code cave is out of jump range in MemoryCaveGenerator()!");
+                return null;
+            }
 
             // write jump instruction to target address
             if (!WriteProcessMemory(hProcess, lpInstructionAddress, cbJumpToCaveInstruction, (ulong)cbJumpToCaveInstruction.Length, out IntPtr lpNumberOfBytesWritten) || lpNumberOfBytesWritten.ToInt32() != cbJumpToCaveInstruction.Length)
@@ -487,43 +553,61 @@ namespace EldenRingFPSUnlockAndMore
         /// <returns>The address of the beginning of the memory allocated, -1 if operation failed.</returns>
         private static long AllocateMemoryNearAddress(IntPtr hProcess, long lpBaseAddress, long lpInstructionAddress, int dwInsertLength, int dwAccessInstructionLength = 6)
         {
-            SYSTEM_INFO si = new SYSTEM_INFO();
-            GetSystemInfo(out si);
+            GetSystemInfo(out SYSTEM_INFO si);
+            long granularity = si.dwAllocationGranularity;
 
-            // find lowest and highest possible address in jump range from lpInstructionAddress
-            int iMinimalCaveSize = 8 * (int)Math.Round((dwInsertLength + dwAccessInstructionLength) / 8.0); // nearest size rounded to 8 bytes
-            if (iMinimalCaveSize < 32) iMinimalCaveSize = 32;
-            long lpMinimalJmpAddress = lpInstructionAddress + dwAccessInstructionLength - 0x70000000; // Int32.MinValue + a little buffer overhead
-            long lpMaximumJmpAddress = lpInstructionAddress + 0x70000000 - iMinimalCaveSize; // Int32.MaxValue + a little buffer overhead
+            // lowest and highest cave start in rel32 range of lpInstructionAddress, with a margin
+            int iCaveSize = CaveMath.CaveSize(dwInsertLength, dwAccessInstructionLength);
+            long lpMinimalJmpAddress = lpInstructionAddress + dwAccessInstructionLength - 0x70000000;
+            long lpMaximumJmpAddress = lpInstructionAddress + 0x70000000 - iCaveSize;
             if (lpMinimalJmpAddress < si.lpMinimumApplicationAddress) lpMinimalJmpAddress = si.lpMinimumApplicationAddress;
-            if (lpMaximumJmpAddress > si.lpMaximumApplicationAddress - iMinimalCaveSize) lpMaximumJmpAddress = si.lpMaximumApplicationAddress - iMinimalCaveSize;
+            if (lpMaximumJmpAddress > si.lpMaximumApplicationAddress - iCaveSize) lpMaximumJmpAddress = si.lpMaximumApplicationAddress - iCaveSize;
 
-            // determine lowest possible memory block we could allocate for cave assuming base address lies at the beginning of a memory block
-            long lpPreferredAddress = lpBaseAddress - (int)((lpBaseAddress - lpMinimalJmpAddress) / si.dwAllocationGranularity) * si.dwAllocationGranularity;
+            // start at the lowest allocation boundary in range, assuming the module base lies on one
+            long lpQueryAddress = lpBaseAddress - (lpBaseAddress - lpMinimalJmpAddress) / granularity * granularity;
 
-            // find lowest useable memory block and allocate it
-            long lpAllocationAddress = 0;
-            MEMORY_BASIC_INFORMATION64 mbi = new MEMORY_BASIC_INFORMATION64();
-            while (lpPreferredAddress < lpMaximumJmpAddress)
+            // walk the regions upwards and take the first free spot
+            UIntPtr mbiLength = new UIntPtr(MEMORY_BASIC_INFORMATION64_LENGTH);
+            while (lpQueryAddress <= lpMaximumJmpAddress)
             {
-                if (VirtualQueryEx(hProcess, new IntPtr(lpPreferredAddress), out mbi, MEMORY_BASIC_INFORMATION64_LENGTH) != MEMORY_BASIC_INFORMATION64_LENGTH)
+                if (VirtualQueryEx(hProcess, new IntPtr(lpQueryAddress), out MEMORY_BASIC_INFORMATION64 mbi, mbiLength).ToInt64() != MEMORY_BASIC_INFORMATION64_LENGTH)
                     break;
+                long regionBase = (long)mbi.BaseAddress;
+                long regionSize = (long)mbi.RegionSize;
 
-                if (mbi.State == MEM_FREE && mbi.RegionSize > (ulong)iMinimalCaveSize)
+                if (mbi.State == MEM_FREE)
                 {
-                    lpAllocationAddress = VirtualAllocEx(hProcess, new IntPtr((long)mbi.BaseAddress), (uint)iMinimalCaveSize, ALLOCATIONTYPE_RESERVE | ALLOCATIONTYPE_COMMIT, MEMORYPROTECTION_READWRITE);
-                    if (lpAllocationAddress > 0)
-                        break;
+                    // a free region can start between allocation boundaries, VirtualAllocEx would round such a start down
+                    // into the region before it; never start below the query address, which is in range
+                    long candidate = CaveMath.CaveAddressInRegion(regionBase, regionSize, Math.Max(lpMinimalJmpAddress, lpQueryAddress), lpMaximumJmpAddress, iCaveSize, granularity);
+                    if (candidate > 0)
+                    {
+                        long lpAllocationAddress = VirtualAllocEx(hProcess, new IntPtr(candidate), new UIntPtr((uint)iCaveSize), ALLOCATIONTYPE_RESERVE | ALLOCATIONTYPE_COMMIT, MEMORYPROTECTION_READWRITE).ToInt64();
+                        if (lpAllocationAddress > 0)
+                            return lpAllocationAddress;
+                    }
                 }
-                lpPreferredAddress = (long)mbi.BaseAddress + si.dwAllocationGranularity;
-            }
-            if (lpAllocationAddress == 0)
-            {
-                MainWindow.LogToFile("No usable memory region found or failed to allocate memory for code cave in MemoryCaveGenerator()!");
-                return -1;
+
+                // skip the whole region instead of stepping through it 64 KB at a time
+                long next = regionBase + regionSize;
+                if (next <= lpQueryAddress)
+                    break;
+                lpQueryAddress = next;
             }
 
-            return lpAllocationAddress;
+            MainWindow.LogToFile("No usable memory region found or failed to allocate memory for code cave in MemoryCaveGenerator()!");
+            return -1;
+        }
+
+        /// <summary>
+        /// Releases memory this tool allocated in the game. Only for memory nothing in the game uses.
+        /// </summary>
+        private static void FreeAllocation(IntPtr hProcess, long lpAddress)
+        {
+            if (lpAddress <= 0)
+                return;
+            if (!VirtualFreeEx(hProcess, new IntPtr(lpAddress), UIntPtr.Zero, MEM_RELEASE))
+                MainWindow.LogToFile($"Couldn't free cave at 0x{lpAddress:X} in MemoryCaveGenerator()!");
         }
 
         #region WINAPI
@@ -566,7 +650,7 @@ namespace EldenRingFPSUnlockAndMore
         }
 
         [DllImport("kernel32.dll")]
-        private static extern Int32 VirtualQueryEx(IntPtr hProcess, IntPtr lpAddress, out MEMORY_BASIC_INFORMATION64 lpBuffer, uint dwLength);
+        private static extern IntPtr VirtualQueryEx(IntPtr hProcess, IntPtr lpAddress, out MEMORY_BASIC_INFORMATION64 lpBuffer, UIntPtr dwLength);
 
         [StructLayout(LayoutKind.Sequential)]
         internal struct MEMORY_BASIC_INFORMATION64
@@ -583,10 +667,10 @@ namespace EldenRingFPSUnlockAndMore
         }
 
         [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
-        private static extern Int64 VirtualAllocEx(
+        private static extern IntPtr VirtualAllocEx(
             IntPtr hProcess,
             IntPtr lpAddress,
-            uint dwSize,
+            UIntPtr dwSize,
             UInt32 flAllocationType,
             UInt32 flProtect);
 
